@@ -2,6 +2,7 @@
      2026-11-20  Keep dotted and numeric keys of Python mapping patterns
      2026-11-24  Represent Python mapping patterns as open map patterns
      2026-12-01  Keep the entries of a mapping pattern aliased in a class pattern
+     2026-11-19  Preserve JavaScript destructuring defaults in the generic AST
    See GABLE-MODIFICATIONS.md. End of Gable modification notice. *)
 open Common
 open Fpath_.Operators
