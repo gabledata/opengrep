@@ -92,12 +92,9 @@ jobs:
         run: |
           tar xzf "opengrep-$TAG-source.tar.gz"
           cd "opengrep-$TAG"
-          # Upstream's build script with lwt pinned, as in gable-build.yml, and
-          # without its test step: the archive leaves out the tests/semgrep-rules
+          # Without the test step: the archive leaves out the tests/semgrep-rules
           # submodule, and this job only proves the build.
-          awk -v v="$LWT_VERSION" '/^make install-opam-deps/ { print "opam pin add -y -n lwt " v } /make core-test/ { next } { print }' \
-            scripts/workflow-build-inside-alpine-container.sh > build-only.sh
-          grep -q "^opam pin add -y -n lwt" build-only.sh || { echo "could not pin lwt in the build script"; exit 1; }
+          python3 gable/alpine_build.py --lwt "$LWT_VERSION" --no-test > build-only.sh
           chmod +x build-only.sh
           docker run --rm --volume "$PWD:/workspace" --workdir /workspace \
             alpine:3.22 sh -c 'set -e; mkdir -p _opam; ./build-only.sh'
