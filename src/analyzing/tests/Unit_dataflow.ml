@@ -1,6 +1,8 @@
 (* Gable modification notice. This file was changed by Gable.ai:
      2026-11-19  Preserve JavaScript destructuring defaults in the generic AST
      2026-11-24  Evaluate destructuring targets before defaults; bind catch defaults
+     2026-12-01  Keep computed keys in JavaScript object patterns
+     2026-12-01  Write a destructuring default's target through its evaluated receiver
    See GABLE-MODIFICATIONS.md. End of Gable modification notice. *)
 open Common
 open Fpath_.Operators
