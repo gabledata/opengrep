@@ -222,6 +222,83 @@ let computed_key_test () : Testo.t =
                expected
                (run_default_branch lowered)))
 
+let default_receiver_test () : Testo.t =
+  t "JS destructuring writes to the receiver evaluated before its default"
+    (fun () ->
+      let module G = AST_generic in
+      let tok = Tok.unsafe_fake_tok "=" in
+      let id (name : string) : G.expr =
+        G.N (G.Id ((name, tok), G.empty_id_info ())) |> G.e
+      in
+      let assign (target : G.expr) (value : G.expr) : G.expr =
+        G.Assign (target, tok, value) |> G.e
+      in
+      let string (s : string) : G.expr =
+        G.L (G.String (Tok.unsafe_fake_bracket (s, tok))) |> G.e
+      in
+      (* `obj = replacement, k = "y", 42`: the default rebinds the variables
+       * the receiver and the index of its target were read from. *)
+      let default =
+        G.Seq
+          [
+            assign (id "obj") (id "replacement");
+            assign (id "k") (string "y");
+            G.L (G.Int (Parsed_int.of_int 42)) |> G.e;
+          ]
+        |> G.e
+      in
+      let record (value : G.expr) : G.expr =
+        let field =
+          G.F
+            (G.DefStmt
+               ( G.basic_entity ("a", tok),
+                 G.FieldDefColon
+                   { vinit = Some value; vtype = None; vtok = None } )
+            |> G.s)
+        in
+        G.Record (tok, [ field ], tok) |> G.e
+      in
+      let array (value : G.expr) : G.expr =
+        G.Container (G.Array, (tok, [ value ], tok)) |> G.e
+      in
+      let field_target =
+        G.DotAccess (id "obj", tok, G.FN (G.Id (("x", tok), G.empty_id_info ())))
+        |> G.e
+      in
+      let index_target =
+        G.ArrayAccess (id "obj", Tok.unsafe_fake_bracket (id "k")) |> G.e
+      in
+      [
+        ("object field target", record (assign field_target default), "before.x");
+        ( "object index target",
+          record (assign index_target default),
+          "before[x]" );
+        ("array field target", array (assign field_target default), "before.x");
+        ("array index target", array (assign index_target default), "before[x]");
+      ]
+      |> List.iter
+           (fun ((label : string), (lhs : G.expr), (expected : string)) ->
+             let lowered =
+               AST_to_IL.stmt Lang.Js
+                 (G.Block
+                    (Tok.unsafe_fake_bracket
+                       [
+                         G.exprstmt (assign (id "obj") (id "before"));
+                         G.exprstmt (assign (id "k") (string "x"));
+                         G.exprstmt (assign lhs (id "input"));
+                       ])
+                 |> G.s)
+             in
+             let writes =
+               run_default_branch lowered
+               |> List.filter (fun (event : string) ->
+                   String.starts_with ~prefix:"write " event)
+             in
+             Alcotest.(check (list string))
+               (label ^ ":\n" ^ IL_pp.pp_stmts lowered)
+               [ "write " ^ expected ]
+               writes))
+
 let pattern_default_test (parse_program : Fpath.t -> AST_generic.program) () :
     Testo.t =
   t "JS pattern defaults evaluate only the undefined branch" (fun () ->
@@ -482,7 +559,7 @@ let tests (caps : < Cap.time_limit >)
     (parse_program : Fpath.t -> AST_generic.program) : Testo.t list =
   target_before_default_test ()
   :: pattern_default_test parse_program ()
-  :: computed_key_test ()
+  :: computed_key_test () :: default_receiver_test ()
   :: Testo.categorize "dataflow_python"
        [
          (* Just checking that it terminates without crashing. *)

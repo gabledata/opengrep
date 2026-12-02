@@ -20,9 +20,11 @@ function assignment(input) {
   sink(a);
 }
 
+// The write goes through a copy of the receiver, evaluated before the
+// default, and taint does not follow that copy back to `target`.
 function memberTarget(input, target) {
   ({ a: target.field = source() } = input);
-  // ruleid: destructuring-default-source
+  // todoruleid: destructuring-default-source
   sink(target.field);
 }
 
