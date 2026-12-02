@@ -30,6 +30,17 @@ definitions, the license texts, the list of modifications, a manifest of how
 the release was built, and SHA-256 checksums of every file. The executable
 reports its build, for example `opengrep --core version: 2.0.0+gable.1.<commit>`.
 
+Pushing a tag `vX.Y.Z-gable.N` on its base branch runs the `gable-release`
+workflow, which builds, tests and assembles the release and, once approved,
+creates it as a draft. To rehearse a release first, run the workflow by hand on
+the base branch with the tag the release would use:
+
+    gh workflow run gable-release.yml --ref gable/v2.0.0 -f tag=v2.0.0-gable.2
+
+A rehearsal runs every check, build and test of a release and keeps the
+assembled files as a workflow artifact for seven days. It does not sign them,
+and it creates no tag, draft or release.
+
 ## License
 
 OpenGrep is licensed under the GNU Lesser General Public License version 2.1
