@@ -109,6 +109,119 @@ let target_before_default_test () : Testo.t =
                     if conditional then Some event else None)
                   lowered_events)))
 
+(* Runs lowered statements taking the then branch of each conditional, the
+ * branch where a destructuring default is used, and returns the calls, the
+ * projected reads and the writes through a field or index, in order. A
+ * variable holds "f()" after a call of f, the value it is assigned
+ * otherwise, and its own name before any assignment. *)
+let run_default_branch (stmts : IL.stmt list) : string list =
+  let module G = AST_generic in
+  let values = Hashtbl.create 16 in
+  let lookup (name : IL.name) : string =
+    match Hashtbl.find_opt values (IL.str_of_name name) with
+    | Some value -> value
+    | None -> fst name.ident
+  in
+  let rec value (exp : IL.exp) : string =
+    match exp.IL.e with
+    | IL.Fetch { base = IL.Var name; rev_offset } ->
+        List.fold_right
+          (fun (offset : IL.offset) (holder : string) ->
+            holder ^ offset_string offset)
+          rev_offset (lookup name)
+    | IL.Literal (G.String (_, (s, _), _)) -> s
+    | _ -> "?"
+  and offset_string (offset : IL.offset) : string =
+    match offset.IL.o with
+    | IL.Dot name -> "." ^ fst name.ident
+    | IL.Index index -> "[" ^ value index ^ "]"
+    | IL.Slice _ -> "[..]"
+  in
+  let events = ref [] in
+  let rec run (stmts : IL.stmt list) : unit =
+    List.iter
+      (fun (stmt : IL.stmt) ->
+        match stmt.IL.s with
+        | IL.Instr
+            { i = IL.Assign ({ base = IL.Var name; rev_offset = [] }, exp); _ }
+          ->
+            (match exp.IL.e with
+            | IL.Fetch { rev_offset = _ :: _; _ } ->
+                events := ("read " ^ value exp) :: !events
+            | _ -> ());
+            Hashtbl.replace values (IL.str_of_name name) (value exp)
+        | IL.Instr
+            {
+              i = IL.Assign ({ base = IL.Var name; rev_offset = [ offset ] }, _);
+              _;
+            } ->
+            events := ("write " ^ lookup name ^ offset_string offset) :: !events
+        | IL.Instr
+            {
+              i =
+                IL.Call
+                  ( result,
+                    {
+                      e = IL.Fetch { base = IL.Var callee; rev_offset = [] };
+                      _;
+                    },
+                    _ );
+              _;
+            } -> (
+            let called = fst callee.ident in
+            events := ("call " ^ called) :: !events;
+            match result with
+            | Some { base = IL.Var name; rev_offset = [] } ->
+                Hashtbl.replace values (IL.str_of_name name) (called ^ "()")
+            | _ -> ())
+        | IL.If (_, _, yes, _) -> run yes
+        | _ -> ())
+      stmts
+  in
+  run stmts;
+  List.rev !events
+
+let computed_key_test () : Testo.t =
+  t "JS computed pattern keys are evaluated once before the value is read"
+    (fun () ->
+      let module G = AST_generic in
+      let tok = Tok.unsafe_fake_tok "=" in
+      let call (name : string) : G.expr =
+        G.Call
+          ( G.N (G.Id ((name, tok), G.empty_id_info ())) |> G.e,
+            Tok.unsafe_fake_bracket [] )
+        |> G.e
+      in
+      let entry (value : G.pattern) : G.pattern =
+        G.PatKeyVal
+          (G.OtherPat (("ExprToPattern", tok), [ G.E (call "key") ]), value)
+      in
+      let binding = G.PatId (("value", tok), G.empty_id_info ()) in
+      [
+        ( "with a default",
+          G.PatDefault (binding, tok, call "fallback"),
+          [ "call input"; "call key"; "read input()[key()]"; "call fallback" ]
+        );
+        ( "without a default",
+          binding,
+          [ "call input"; "call key"; "read input()[key()]" ] );
+      ]
+      |> List.iter
+           (fun
+             ((label : string), (value : G.pattern), (expected : string list))
+           ->
+             let pat =
+               AST_generic_helpers.map_pattern (tok, [ entry value ], tok)
+             in
+             let lowered =
+               AST_to_IL.stmt Lang.Js
+                 (G.exprstmt (G.LetPattern (pat, call "input") |> G.e))
+             in
+             Alcotest.(check (list string))
+               (label ^ ":\n" ^ IL_pp.pp_stmts lowered)
+               expected
+               (run_default_branch lowered)))
+
 let pattern_default_test (parse_program : Fpath.t -> AST_generic.program) () :
     Testo.t =
   t "JS pattern defaults evaluate only the undefined branch" (fun () ->
@@ -369,6 +482,7 @@ let tests (caps : < Cap.time_limit >)
     (parse_program : Fpath.t -> AST_generic.program) : Testo.t list =
   target_before_default_test ()
   :: pattern_default_test parse_program ()
+  :: computed_key_test ()
   :: Testo.categorize "dataflow_python"
        [
          (* Just checking that it terminates without crashing. *)

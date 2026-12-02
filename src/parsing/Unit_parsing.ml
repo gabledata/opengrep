@@ -460,7 +460,10 @@ let destructuring_default_export_tests () =
       expected
   in
   (* A compact rendering of an exported binding pattern: a default appears
-     as [pattern = name] when it is a name and as [pattern = ...] otherwise. *)
+     as [pattern = name] when it is a name, as [pattern = name()] when it is a
+     call of a name and as [pattern = ...] otherwise. The keys of a map
+     pattern appear as ["name"] for a string and as [[name]] for a computed
+     key. *)
   let rec pattern_shape (pattern : Ast_generic_v1_t.pattern) : string =
     match pattern with
     | `PatId ((name, _), _) -> name
@@ -471,6 +474,15 @@ let destructuring_default_export_tests () =
           String.concat "." (List.map fst key) ^ ": " ^ pattern_shape pattern
         in
         "{" ^ String.concat ", " (List.map field fields) ^ "}"
+    | `OtherPat (("MapPattern", _), entries) ->
+        let entry (entry : Ast_generic_v1_t.any) : string option =
+          match entry with
+          | `P (`PatKeyVal (key, pattern)) ->
+              Some (key_shape key ^ ": " ^ pattern_shape pattern)
+          | `Tk _ -> None
+          | _ -> Alcotest.fail "unexpected map pattern entry"
+        in
+        "{" ^ String.concat ", " (List.filter_map entry entries) ^ "}"
     | `PatList (_, elements, _) ->
         "[" ^ String.concat ", " (List.map pattern_shape elements) ^ "]"
     | `OtherPat (("ExprToPattern", _), [ `E (`LetPattern (pattern, default)) ])
@@ -478,11 +490,18 @@ let destructuring_default_export_tests () =
         let default =
           match default with
           | `N (`Id ((name, _), _)) -> name
+          | `Call (`N (`Id ((name, _), _)), _) -> name ^ "()"
           | _ -> "..."
         in
         pattern_shape pattern ^ " = " ^ default
     | `PatTyped (pattern, _) -> pattern_shape pattern ^ ": type"
     | _ -> Alcotest.fail "unexpected exported pattern"
+  and key_shape (key : Ast_generic_v1_t.pattern) : string =
+    match key with
+    | `PatLiteral (`String (name, _)) -> "\"" ^ name ^ "\""
+    | `OtherPat (("ExprToPattern", _), [ `E (`N (`Id ((name, _), _))) ]) ->
+        "[" ^ name ^ "]"
+    | _ -> Alcotest.fail "unexpected map pattern key"
   in
   let binding_pattern (statement : Ast_generic_v1_t.stmt) :
       Ast_generic_v1_t.pattern =
@@ -517,6 +536,12 @@ let destructuring_default_export_tests () =
       "{a: a}";
       "[a = fallback]";
       "[a]";
+      "{[key]: value = source()}";
+      "{[key]: value}";
+      "{\"a\": a, [key]: value = source()}";
+      "{\"a\": a, [key]: value}";
+      "{[key]: value = source()}";
+      "{[key]: value}";
     ]
   in
   Testo.categorize "V1 AST export"
