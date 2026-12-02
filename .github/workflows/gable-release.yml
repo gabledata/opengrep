@@ -91,6 +91,7 @@ jobs:
           path: |
             out/opengrep-${{ env.TAG }}-source.tar.gz
             out/GABLE-MODIFICATIONS.md
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && '7' || '' }}
 
   # Proves the archive is complete: it must build and report the same version
   # as the released executables, with no Git checkout and no cache.
@@ -121,6 +122,7 @@ jobs:
         with:
           name: rebuilt-version
           path: rebuilt-version.txt
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && '7' || '' }}
 
   assemble:
     needs: [build, source, rebuild-from-source]
@@ -143,7 +145,9 @@ jobs:
 
       # The publish job signs these files; after a rehearsal they can be
       # inspected here for a week. A release keeps the default retention, so
-      # the approval of the publish job is not rushed.
+      # the approval of the publish job is not rushed. Every artifact of a
+      # rehearsal expires with this one, so no executable outlives the files
+      # that carry its licenses, notices and source.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
