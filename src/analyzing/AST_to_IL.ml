@@ -762,17 +762,19 @@ and pattern (env : env) (pat : G.pattern) : stmts * lval * stmts =
   | G.PatDefault (binding, tok, default) ->
       (* JavaScript evaluates an assignment target before it reads the
        * element or property and before the default, so the target's
-       * statements are the pre-statements of the whole pattern. *)
+       * statements, including those that fix its receiver and index, are
+       * the pre-statements of the whole pattern. *)
       let selected = fresh_lval env tok in
       let eorig = Related (G.P pat) in
       let fallback =
         assign_default_if_undefined env ~eorig tok selected default
       in
       let target_ss, target, bind_ss = pattern env binding in
+      let fixed_ss, target = fix_target env tok target in
       let bind =
         mk_s (Instr (mk_i (Assign (target, mk_e (Fetch selected) eorig)) eorig))
       in
-      (target_ss, selected, fallback :: bind :: bind_ss)
+      (target_ss @ fixed_ss, selected, fallback :: bind :: bind_ss)
   | G.PatTyped (pat1, ty) ->
       let pre_ss, _ = type_ env ty in
       let inner_pre_ss, lval, post_ss = pattern env pat1 in
@@ -1008,6 +1010,41 @@ and pattern_assign_statements env ?(eorig = NoOrig) exp pat : stmt list =
   with
   | Fixme (kind, any_generic) ->
       fixme_stmt kind any_generic
+
+(* Reads the receiver of a member target, and its index unless that is a
+ * literal, into fresh variables, and returns those statements with the
+ * target rewritten over the fresh variables. An assignment to the result
+ * then writes to the object and index the target had when it was evaluated,
+ * even if code run in between, such as a destructuring default, rebinds a
+ * variable the receiver or index was read from. A plain variable target is
+ * returned unchanged, and so is the receiver `this` or `super`, which
+ * cannot be rebound. *)
+and fix_target (env : env) (tok : Tok.t) (target : lval) : stmts * lval =
+  match target.rev_offset with
+  | [] -> ([], target)
+  | offset :: receiver_offsets ->
+      let receiver_ss, receiver =
+        match (target.base, receiver_offsets) with
+        | VarSpecial _, [] -> ([], target.base)
+        | base, _ ->
+            let receiver =
+              mk_e (Fetch { base; rev_offset = receiver_offsets }) NoOrig
+            in
+            let ss, var, _ = aux_var ~force:true env tok receiver in
+            (ss, Var var)
+      in
+      let index_ss, offset =
+        match offset.o with
+        | Dot _
+        | Slice _
+        | Index { e = Literal _; _ } ->
+            ([], offset)
+        | Index index ->
+            let ss, _, index_lval = aux_var ~force:true env tok index in
+            let index = mk_e (Fetch index_lval) index.eorig in
+            (ss, { offset with o = Index index })
+      in
+      (receiver_ss @ index_ss, { base = receiver; rev_offset = [ offset ] })
 
 (* The selected value is already evaluated; only undefined evaluates the default. *)
 and assign_default_if_undefined (env : env) ~(eorig : orig) (tok : Tok.t)
@@ -1388,9 +1425,11 @@ and assign (env : env) ~(g_expr : G.expr) (lhs : G.expr) (tok : Tok.t)
 (* Evaluates the assignment target [lhs] and returns the statements of that
  * evaluation together with a function that assigns a value to the evaluated
  * target. A caller that must evaluate the target before the value emits the
- * first component before the value's statements. *)
-and assignment_target (env : env) ~(g_expr : G.expr) (lhs : G.expr)
-    (tok : Tok.t) : stmts * (exp -> stmts * exp) =
+ * first component before the value's statements. With [fix_receiver], the
+ * statements also fix the receiver and index of a member target (see
+ * [fix_target]), for a value whose evaluation may rebind them. *)
+and assignment_target ?(fix_receiver = false) (env : env) ~(g_expr : G.expr)
+    (lhs : G.expr) (tok : Tok.t) : stmts * (exp -> stmts * exp) =
   let eorig = SameAs g_expr in
   let assign_to_fixme (kind : fixme_kind) (any_generic : G.any) (orig : orig)
       (rhs_exp : exp) : stmts * exp =
@@ -1406,7 +1445,10 @@ and assignment_target (env : env) ~(g_expr : G.expr) (lhs : G.expr)
   | G.DeRef _ -> (
       try
         let ss_lv, lval = lval env lhs in
-        ( ss_lv,
+        let fixed_ss, lval =
+          if fix_receiver then fix_target env tok lval else ([], lval)
+        in
+        ( ss_lv @ fixed_ss,
           fun (rhs_exp : exp) ->
             let instr = mk_s (Instr (mk_i (Assign (lval, rhs_exp)) eorig)) in
             ([ instr ], mk_e (Fetch lval) (SameAs lhs)) )
@@ -1496,7 +1538,7 @@ and assign_to_record (env : env) ((tok1, fields, tok2) : G.field list G.bracket)
     in
     (* JavaScript evaluates the target before it reads the property. *)
     let target_ss, assign_value =
-      assignment_target env ~g_expr:binding binding tok
+      assignment_target ~fix_receiver:true env ~g_expr:binding binding tok
     in
     let selected = fresh_lval env tok in
     let read = mk_s (Instr (mk_i (Assign (selected, field)) eorig)) in
