@@ -1,3 +1,6 @@
+(* Gable modification notice. This file was changed by Gable.ai:
+     2026-12-01  Accept SemVer build metadata in the --version test
+   See GABLE-MODIFICATIONS.md. End of Gable modification notice. *)
 (* SPDX-License-Identifier: LGPL-2.1-only *)
 
 let t = Testo.create
