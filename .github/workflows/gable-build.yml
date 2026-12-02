@@ -143,6 +143,7 @@ jobs:
             out/*.tgz
             out/*.json
             out/*.ml
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && '7' || '' }}
 
   macos:
     runs-on: macos-15
@@ -230,3 +231,4 @@ jobs:
           path: |
             out/*.tgz
             out/*.json
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && '7' || '' }}
