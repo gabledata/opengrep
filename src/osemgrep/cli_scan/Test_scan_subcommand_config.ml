@@ -33,15 +33,41 @@ let rules_dir : F.t = F.dir "rules" (F.read (root / "rules"))
 let rule_id_dirs : F.t =
   F.dir "rules" [ F.dir "rule_id" (F.read (root / "rule_id")) ]
 
-(* Three numbers separated by dots, as the Python test's regexp asks of the
-   line that --version prints. *)
+(* A SemVer version, as the line that --version prints: three numbers
+   separated by dots, optionally followed by a pre-release part after '-'
+   and build metadata after '+', as in 2.0.0-rc.1+build.5. Each of those
+   parts is dot-separated identifiers of letters, digits and hyphens. *)
 let is_version_number (line : string) : bool =
-  let digits (s : string) : bool =
-    (not (String.equal s ""))
-    && String.for_all (fun (c : char) -> c >= '0' && c <= '9') s
+  let is_digit (c : char) : bool = c >= '0' && c <= '9' in
+  let number (s : string) : bool =
+    (not (String.equal s "")) && String.for_all is_digit s
   in
-  match String.split_on_char '.' line with
-  | major :: minor :: patch :: _ -> digits major && digits minor && digits patch
+  let identifiers (s : string) : bool =
+    String.split_on_char '.' s
+    |> List.for_all (fun (id : string) ->
+        (not (String.equal id ""))
+        && String.for_all
+             (fun (c : char) ->
+               is_digit c
+               || (c >= 'a' && c <= 'z')
+               || (c >= 'A' && c <= 'Z')
+               || Char.equal c '-')
+             id)
+  in
+  (* The text before the first [sep], and whether what follows it, if
+     anything, is valid identifiers. *)
+  let split_suffix (sep : char) (s : string) : string * bool =
+    match String.index_opt s sep with
+    | None -> (s, true)
+    | Some i ->
+        ( String.sub s 0 i,
+          identifiers (String.sub s (i + 1) (String.length s - i - 1)) )
+  in
+  let rest, build_ok = split_suffix '+' line in
+  let core, pre_release_ok = split_suffix '-' rest in
+  match String.split_on_char '.' core with
+  | [ major; minor; patch ] ->
+      number major && number minor && number patch && pre_release_ok && build_ok
   | _ -> false
 
 (* The file those rules are run on. *)
@@ -402,6 +428,29 @@ let tests (caps : < Scan_subcommand.caps >) =
           Alcotest.(check bool)
             "a version number was printed" true
             (String.split_on_char '\n' out |> List.exists is_version_number));
+      (* The check above must accept the versions a build can report,
+         including one with a pre-release part or build metadata, and
+         nothing else. *)
+      t "config: what counts as a version number" (fun () ->
+          [
+            ("2.0.0", true);
+            ("10.20.30", true);
+            ("2.0.0+gable.1.0123456789ab", true);
+            ("2.0.0-rc.1", true);
+            ("2.0.0-rc-1.x+build-5", true);
+            ("", false);
+            ("2.0", false);
+            ("2.0.0.1", false);
+            ("v2.0.0", false);
+            ("2.0.x", false);
+            ("2.0.0+", false);
+            ("2.0.0-", false);
+            ("2.0.0-rc..1", false);
+            ("2.0.0+gable_1", false);
+            ("opengrep 2.0.0", false);
+          ]
+          |> List.iter (fun ((line : string), (expected : bool)) ->
+              Alcotest.(check bool) line expected (is_version_number line)));
       (* min-version and max-version decide which rules run; the ones out
          of range are skipped and reported.
          differs from the Python wrapper: the message of a skipped rule is
