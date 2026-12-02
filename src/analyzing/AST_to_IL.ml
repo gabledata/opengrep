@@ -927,20 +927,33 @@ and pattern (env : env) (pat : G.pattern) : stmts * lval * stmts =
 
 (* Lower one map-pair element of a [PatList]/[PatConstructor] destructure.
  * Unwraps the [OtherPat("MapPair*", …)] tag if present and emits
- * [binding = tmp.key]. If the key form is opaque (no literal name we
- * can turn into a [Dot] offset) or the element is not a [PatKeyVal]
- * after unwrapping, emit a [fixme_stmt] so the gap is visible in the IL
- * rather than silently dropping the binding. *)
-and map_pair_assign_stmts env tmp (pat : G.pattern) : stmt list =
+ * [binding = tmp.key]. A key given by an expression, such as the computed
+ * key of JS `{ [key]: value }`, is evaluated once into a fresh variable
+ * before the value is read, which then reads [tmp[key]]. If the key form
+ * is otherwise opaque (no literal name we can turn into a [Dot] offset) or
+ * the element is not a [PatKeyVal] after unwrapping, emit a [fixme_stmt]
+ * so the gap is visible in the IL rather than silently dropping the
+ * binding. *)
+and map_pair_assign_stmts (env : env) (tmp : name) (pat : G.pattern) : stmt list
+    =
   match H.unwrap_map_pair_pattern pat with
   | G.PatKeyVal (key_pat, val_pat) -> (
-      match key_offset_of_pattern key_pat with
-      | Some offset_i ->
-          let eorig = Related (G.P pat) in
-          let lval_i = { base = Var tmp; rev_offset = [ offset_i ] } in
-          let exp = mk_e (Fetch lval_i) eorig in
-          pattern_assign_statements env exp ~eorig val_pat
-      | None -> fixme_stmt ToDo (G.P pat))
+      let eorig = Related (G.P pat) in
+      let bind (key_ss : stmts) (offset_i : offset) : stmt list =
+        let lval_i = { base = Var tmp; rev_offset = [ offset_i ] } in
+        let exp = mk_e (Fetch lval_i) eorig in
+        key_ss @ pattern_assign_statements env exp ~eorig val_pat
+      in
+      match (key_offset_of_pattern key_pat, key_pat) with
+      | Some offset_i, _ -> bind [] offset_i
+      | None, G.OtherPat (("ExprToPattern", tok), [ G.E key ]) ->
+          let key_ss, key_exp =
+            expr { env with pattern_binds_lvals = false } key
+          in
+          let tmp_ss, _, key_lval = aux_var ~force:true env tok key_exp in
+          let key_exp = mk_e (Fetch key_lval) (related_exp key) in
+          bind (key_ss @ tmp_ss) { o = Index key_exp; oorig = NoOrig }
+      | None, _ -> fixme_stmt ToDo (G.P pat))
   | _ -> fixme_stmt ToDo (G.P pat)
 
 and _catch_exn env exn : stmts * lval * stmts =

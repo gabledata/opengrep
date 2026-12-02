@@ -18,3 +18,9 @@ for ({ a = fallback } of xs) {}
 for ({ a } of xs) {}
 for ([a = fallback] of xs) {}
 for ([a] of xs) {}
+function computedDefault({ [key]: value = source() }) {}
+function computedPlain({ [key]: value }) {}
+function computedMixedDefault({ a, [key]: value = source() }) {}
+function computedMixedPlain({ a, [key]: value }) {}
+try {} catch ({ [key]: value = source() }) {}
+try {} catch ({ [key]: value }) {}

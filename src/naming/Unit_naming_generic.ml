@@ -297,6 +297,27 @@ let tests parse_program =
                 "an assignment head default refers to the assigned variable"
                 "assigned" assigned 1
           | None -> Alcotest.fail "expected the assigned declaration");
+      t "computed pattern keys resolve as uses and keep their bindings"
+        (fun () ->
+          let file =
+            Fpath.v (tests_path ^ "/naming/js/destructuring_computed_key.ts")
+          in
+          let ast = parse_program file in
+          Naming_AST.resolve Lang.Ts ast;
+          (match (def_sid_of_name ast "key", resolutions_of_name ast "key") with
+          | Some declaration, [ Some (_, computed); Some (_, argument) ] ->
+              Alcotest.(check bool)
+                "the computed key and the default refer to the declaration" true
+                (AST_generic.SId.equal declaration computed
+                && AST_generic.SId.equal declaration argument)
+          | _ -> Alcotest.fail "expected the computed key and default uses");
+          let value = pattern_binding_sid ast "value" in
+          match resolutions_of_name ast "value" with
+          | [ Some (_, body) ] ->
+              Alcotest.(check bool)
+                "the body refers to the computed entry's binding" true
+                (AST_generic.SId.equal value body)
+          | _ -> Alcotest.fail "expected one body use of value");
       t "switch value labels preserve the constant binding" (fun () ->
           [
             ("c", "c");
