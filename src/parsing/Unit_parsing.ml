@@ -306,25 +306,46 @@ let parsing_rules_with_atd_tests () =
 (*****************************************************************************)
 
 let python_mapping_pattern_tests () =
+  let case_patterns (file : Fpath.t) : AST_generic.pattern list =
+    let ast = Parse_target.parse_and_resolve_name_strict Lang.Python file in
+    let cases = ref [] in
+    let visitor =
+      object
+        inherit [_] AST_generic.iter_no_id_info as super
+
+        method! visit_case env case =
+          (match case with
+          | AST_generic.Case (_, pattern) -> cases := pattern :: !cases
+          | _ -> ());
+          super#visit_case env case
+      end
+    in
+    visitor#visit_program () ast;
+    List.rev !cases
+  in
+  (* The `p as name` expressions in a case pattern: an `as` pattern is an
+   * expression where it sits in a class pattern or an `|` alternative. *)
+  let let_patterns (pattern : AST_generic.pattern) : AST_generic.expr list =
+    let found = ref [] in
+    let visitor =
+      object
+        inherit [_] AST_generic.iter_no_id_info as super
+
+        method! visit_expr env e =
+          (match e.AST_generic.e with
+          | AST_generic.LetPattern _ -> found := e :: !found
+          | _ -> ());
+          super#visit_expr env e
+      end
+    in
+    visitor#visit_pattern () pattern;
+    List.rev !found
+  in
   Testo.categorize "Python mapping patterns"
     [
       t ~tags:(Test_tags.tags_of_lang Lang.Python)
         "a mapping pattern is a map pattern of all its entries" (fun () ->
           let file = tests_path_parsing / "python" / "match_mapping_keys.py" in
-          let ast = Parse_target.parse_and_resolve_name_strict Lang.Python file in
-          let cases = ref [] in
-          let visitor =
-            object
-              inherit [_] AST_generic.iter_no_id_info as super
-
-              method! visit_case env case =
-                (match case with
-                | AST_generic.Case (_, pattern) -> cases := pattern :: !cases
-                | _ -> ());
-                super#visit_case env case
-            end
-          in
-          visitor#visit_program () ast;
           let open AST_generic in
           let entries (pattern : pattern) : pattern list option =
             let map =
@@ -336,7 +357,7 @@ let python_mapping_pattern_tests () =
               (fun ((_, entries, _) : pattern list bracket) -> entries)
               (AST_generic_helpers.map_pattern_entries map)
           in
-          match List.rev_map entries !cases with
+          match List_.map entries (case_patterns file) with
           | [ mixed; strings ] ->
               (match mixed with
               | Some
@@ -359,6 +380,41 @@ let python_mapping_pattern_tests () =
                   ()
               | _ -> Alcotest.fail "the string-key mapping is not a map pattern")
           | _ -> Alcotest.fail "expected two case patterns");
+      t ~tags:(Test_tags.tags_of_lang Lang.Python)
+        "an aliased mapping pattern in a class or `|` pattern keeps its entries"
+        (fun () ->
+          let file =
+            tests_path_parsing / "python" / "match_nested_mapping_as.py"
+          in
+          (* Whether [e], exported to the v1 generic AST, is `{1: v} as inner`:
+           * a map pattern whose entry binds `v` at the key 1, aliased to
+           * `inner`. *)
+          let is_aliased_numeric_map (e : AST_generic.expr) : bool =
+            match AST_generic_to_v1.program [ AST_generic.exprstmt e ] with
+            | [
+             `ExprStmt
+               ( `LetPattern
+                   ( `OtherPat
+                       ( ("MapPattern", _),
+                         [
+                           `P
+                             (`PatKeyVal
+                                ( `PatLiteral (`Int (Some 1L, _)),
+                                  `PatId (("v", _), _) ));
+                           `Tk _;
+                         ] ),
+                     `N (`Id (("inner", _), _)) ),
+                 _ );
+            ] ->
+                true
+            | _ -> false
+          in
+          Alcotest.(check (list (list bool)))
+            "the `as` patterns of each case"
+            [ [ true ]; [ true ]; [ true ]; [ true ]; [ true; true ] ]
+            (case_patterns file
+            |> List_.map (fun pattern ->
+                List_.map is_aliased_numeric_map (let_patterns pattern))));
     ]
 
 

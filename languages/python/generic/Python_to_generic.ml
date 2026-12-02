@@ -336,13 +336,12 @@ let rec expr env (x : expr) =
       let e = expr env e in
       H.set_e_range l r e;
       e
+  (* An `as` pattern of a `case` that is part of an expression: an argument
+   * of a class pattern, or an alternative of an `|` pattern. *)
   | AsPattern (v1, _v2, v3) ->
-      let inner = expr env v1 in
+      let inner = case_pattern env v1 in
       let id = name env v3 in
-      G.LetPattern
-        ( H.expr_to_pattern inner,
-          G.N (G.Id (id, G.empty_id_info ())) |> G.e )
-      |> G.e
+      G.LetPattern (inner, G.N (G.Id (id, G.empty_id_info ())) |> G.e) |> G.e
 
 and argument env = function
   | Arg e ->
@@ -895,7 +894,9 @@ and case env = function
  * (a literal or a value pattern such as `Color.RED`); `**rest` and the
  * `...` of a rule stay entries of the map pattern. Sequence, group and
  * `as` patterns are converted here so that a mapping pattern nested in
- * them is a map pattern too. *)
+ * them is a map pattern too. A class pattern and an `|` pattern stay
+ * expressions; an `as` pattern in them is converted here as well (see
+ * [AsPattern] in [expr]). *)
 and case_pattern (env : env) (e : expr) : G.pattern =
   match e with
   | DictOrSet (CompList (l, elts, r)) ->
