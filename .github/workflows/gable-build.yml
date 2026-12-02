@@ -83,11 +83,7 @@ jobs:
 
       - name: Build and test inside Alpine
         run: |
-          # Upstream's build script, with lwt pinned before its dependencies
-          # are installed.
-          awk -v v="$LWT_VERSION" '/^make install-opam-deps/ { print "opam pin add -y -n lwt " v } { print }' \
-            scripts/workflow-build-inside-alpine-container.sh > gable-build-inside-alpine.sh
-          grep -q "^opam pin add -y -n lwt" gable-build-inside-alpine.sh || { echo "could not pin lwt in the build script"; exit 1; }
+          python3 gable/alpine_build.py --lwt "$LWT_VERSION" > gable-build-inside-alpine.sh
           chmod +x gable-build-inside-alpine.sh
           init=true
           [ -d _opam ] && init=false
