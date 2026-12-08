@@ -143,7 +143,7 @@ and map_id_info x =
    id_svalue = v3;
    id_flags = _not_available_in_v1;
   } ->
-      let v3 = map_of_ref (map_of_option map_svalue) v3 in
+      let v3 = map_of_ref (fun sv -> Option.bind sv map_svalue) v3 in
       let v_id_type = map_of_ref (map_of_option map_type_) v_id_type in
       let v_id_resolved =
         map_of_ref (map_of_option map_resolved_name) v_id_resolved
@@ -449,17 +449,18 @@ and map_const_type = function
   | Cstr -> `Cstr
   | Cany -> `Cany
 
+(* A symbolic value is the expression bound to the name. The v1 schema cannot
+ * share an expression, so exporting one would copy it into every reference to
+ * the binding: the export keeps only literal and constant values. *)
 and map_svalue = function
   | Lit v1 ->
       let v1 = map_literal v1 in
-      `Lit v1
+      Some (`Lit v1)
   | Cst v1 ->
       let v1 = map_const_type v1 in
-      `Cst v1
-  | Sym v1 ->
-      let v1 = map_expr v1 in
-      `Sym v1
-  | NotCst -> `NotCst
+      Some (`Cst v1)
+  | Sym _ -> None
+  | NotCst -> Some `NotCst
 
 and map_container_operator = function
   | Array -> `Array
