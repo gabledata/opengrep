@@ -5,6 +5,7 @@
      2026-11-19  Preserve JavaScript destructuring defaults in the generic AST
      2026-11-24  Document the v1 default encoding and test defaults per form
      2026-12-01  Keep computed keys in JavaScript object patterns
+     2026-12-08  Leave symbolic values out of the v1 AST export
    See GABLE-MODIFICATIONS.md. End of Gable modification notice. *)
 open Common
 open Fpath_.Operators

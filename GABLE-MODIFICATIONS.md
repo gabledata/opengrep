@@ -76,7 +76,7 @@ Files changed since `v2.0.0`, with each change and its date:
 | `languages/typescript/tree-sitter/Parse_typescript_tree_sitter.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST |
 | `libs/ast_generic/AST_generic.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST |
 | `libs/ast_generic/AST_generic_helpers.ml` | 2026-11-20 Keep dotted and numeric keys of Python mapping patterns<br>2026-11-24 Represent Python mapping patterns as open map patterns |
-| `libs/ast_generic/AST_generic_to_v1.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST<br>2026-11-24 Document the v1 default encoding and test defaults per form |
+| `libs/ast_generic/AST_generic_to_v1.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST<br>2026-11-24 Document the v1 default encoding and test defaults per form<br>2026-12-08 Leave symbolic values out of the v1 AST export |
 | `libs/ast_generic/Meta_AST.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST |
 | `src/analyzing/AST_to_IL.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST<br>2026-11-24 Evaluate destructuring targets before defaults; bind catch defaults<br>2026-12-01 Keep computed keys in JavaScript object patterns<br>2026-12-01 Write a destructuring default's target through its evaluated receiver |
 | `src/analyzing/Visit_pattern_ids.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST<br>2026-11-24 Document the v1 default encoding and test defaults per form |
@@ -85,7 +85,7 @@ Files changed since `v2.0.0`, with each change and its date:
 | `src/naming/Naming_AST.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST<br>2026-11-24 Evaluate destructuring targets before defaults; bind catch defaults |
 | `src/naming/Unit_naming_generic.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST<br>2026-11-24 Evaluate destructuring targets before defaults; bind catch defaults<br>2026-12-01 Keep computed keys in JavaScript object patterns |
 | `src/osemgrep/cli_scan/Test_scan_subcommand_config.ml` | 2026-12-01 Accept SemVer build metadata in the --version test |
-| `src/parsing/Unit_parsing.ml` | 2026-11-20 Keep dotted and numeric keys of Python mapping patterns<br>2026-11-24 Represent Python mapping patterns as open map patterns<br>2026-12-01 Keep the entries of a mapping pattern aliased in a class pattern<br>2026-11-19 Preserve JavaScript destructuring defaults in the generic AST<br>2026-11-24 Document the v1 default encoding and test defaults per form<br>2026-12-01 Keep computed keys in JavaScript object patterns |
+| `src/parsing/Unit_parsing.ml` | 2026-11-20 Keep dotted and numeric keys of Python mapping patterns<br>2026-11-24 Represent Python mapping patterns as open map patterns<br>2026-12-01 Keep the entries of a mapping pattern aliased in a class pattern<br>2026-11-19 Preserve JavaScript destructuring defaults in the generic AST<br>2026-11-24 Document the v1 default encoding and test defaults per form<br>2026-12-01 Keep computed keys in JavaScript object patterns<br>2026-12-08 Leave symbolic values out of the v1 AST export |
 | `src/tainting/Dataflow_tainting.ml` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST<br>2026-11-24 Document the v1 default encoding and test defaults per form |
 | `tests/patterns/ts/destructure_param_default.ts` | 2026-11-19 Preserve JavaScript destructuring defaults in the generic AST |
 
