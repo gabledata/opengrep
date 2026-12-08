@@ -663,6 +663,42 @@ let destructuring_default_export_tests () =
                    (AST_generic_to_v1.program ast
                    |> List.map (fun (statement : Ast_generic_v1_t.stmt) ->
                           pattern_shape (binding_pattern statement)))));
+      t ~tags:(Test_tags.tags_of_lang Lang.Ts)
+        "symbolic values are not copied into references" (fun () ->
+          let file = tests_path_parsing / "ts" / "const_object_references.ts" in
+          let ast = Parse_target.parse_and_resolve_name_strict Lang.Ts file in
+          let symbolic_references = ref 0 in
+          let visitor =
+            object
+              inherit [_] AST_generic.iter_no_id_info as super
+
+              method! visit_expr env e =
+                (match e.e with
+                | N (Id (_, { id_svalue = { contents = Some (Sym _) }; _ })) ->
+                    incr symbolic_references
+                | _ -> ());
+                super#visit_expr env e
+            end
+          in
+          visitor#visit_program () ast;
+          Alcotest.(check bool)
+            "references hold the object as a symbolic value" true
+            (!symbolic_references > 0);
+          let json =
+            Ast_generic_v1_j.string_of_program (AST_generic_to_v1.program ast)
+          in
+          let occurrences sub =
+            let n = String.length sub in
+            let rec count i acc =
+              if i + n > String.length json then acc
+              else count (i + 1) (if String.sub json i n = sub then acc + 1 else acc)
+            in
+            count 0 0
+          in
+          Alcotest.(check int) "exported symbolic values" 0 (occurrences "[\"Sym\"");
+          Alcotest.(check bool)
+            "literal values are still exported" true
+            (occurrences "[\"Lit\"" > 0));
     ]
 
 let make_tests langs_with_tolerance =
