@@ -22,6 +22,19 @@ Every enhancement this fork carries, and why, is listed in
 [GABLE-MODIFICATIONS.md](GABLE-MODIFICATIONS.md). The goal is to carry as few
 as possible: an enhancement is dropped once an upstream release includes it.
 
+## Changes
+
+Each change is one pull request to its base branch. Its description states
+what the change does in terms of OpenGrep's behavior and the evidence for it.
+Besides the change itself, the pull request:
+
+- adds an entry for the change to [GABLE-MODIFICATIONS.md](GABLE-MODIFICATIONS.md):
+  its kind (upstream-bound or fork-only), what it does, the reason for a
+  fork-only change, and when it retires;
+- carries the dated notices in a separate commit, written by
+  `python3 gable/notices.py --base vX.Y.Z` (the base branch's upstream
+  release). The pull request's checks fail while the notices are out of date.
+
 ## Releases
 
 Each release provides the `opengrep` executable for Linux x86_64, Linux ARM64
@@ -30,16 +43,27 @@ definitions, the license texts, the list of modifications, a manifest of how
 the release was built, and SHA-256 checksums of every file. The executable
 reports its build, for example `opengrep --core version: 2.0.0+gable.1.<commit>`.
 
-Pushing a tag `vX.Y.Z-gable.N` on its base branch runs the `gable-release`
-workflow, which builds, tests and assembles the release and, once approved,
-creates it as a draft. To rehearse a release first, run the workflow by hand on
-the base branch with the tag the release would use:
+To cut a release from a base branch:
 
-    gh workflow run gable-release.yml --ref gable/v2.0.0 -f tag=v2.0.0-gable.2
+1. Rehearse it: run the `gable-release` workflow by hand on the base branch
+   with the tag the release will use.
 
-A rehearsal runs every check, build and test of a release and keeps the
-assembled files as a workflow artifact for seven days. It does not sign them,
-and it creates no tag, draft or release.
+       gh workflow run gable-release.yml --ref gable/v2.0.0 -f tag=v2.0.0-gable.3
+
+   A rehearsal runs every check, build and test of a release and keeps the
+   assembled files as a workflow artifact for seven days. It does not sign
+   them, and it creates no tag, draft or release.
+2. Push the tag `vX.Y.Z-gable.N` on the commit that was rehearsed. N is one
+   more than the highest existing tag for that base branch. Only maintainers
+   can create a release tag.
+3. The `gable-release` workflow builds, tests and assembles the release again.
+   Its `publish` job then waits for approval in the protected `release`
+   environment; once approved, it signs the executables and creates the
+   release as a draft.
+4. Review the draft and publish it, setting it as the latest release.
+
+A release tag cannot be moved or deleted. If a tag's release fails, fix the
+base branch and release under the next N.
 
 ## License
 
