@@ -1,0 +1,62 @@
+name: gable-create-base
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "One published OpenGrep release (vX.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gable-create-base-${{ inputs.release }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.repository == 'gabledata/opengrep' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: gable
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: python3 gable/create_base.py "$RELEASE"
+
+  # Only the read-only build jobs check out and execute upstream code.
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.sha != ''
+    uses: ./.github/workflows/gable-build.yml
+    with:
+      upstream_sha: ${{ needs.resolve.outputs.sha }}
+      upstream_release: ${{ inputs.release }}
+
+  create:
+    needs: [resolve, build]
+    if: needs.resolve.outputs.sha != '' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      checks: write
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: gable
+      - name: Report verified jobs on the tested commit and create the branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          TESTED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: python3 gable/create_base.py "$RELEASE" --tested-sha "$TESTED_SHA"

@@ -15,6 +15,14 @@ on:
     branches: ["gable/**"]
   workflow_call:
     inputs:
+      upstream_sha:
+        description: "Exact upstream commit for a new base branch"
+        type: string
+        default: ""
+      upstream_release:
+        description: "Published tag to compare with the new base"
+        type: string
+        default: ""
       tag:
         description: "Release tag (vX.Y.Z-gable.N) to stamp into the reported version; empty for an unstamped build"
         type: string
@@ -36,14 +44,32 @@ jobs:
   # A base branch is public, so every change on it must already carry its
   # modification notice, not only at release time.
   notices:
-    if: startsWith(github.ref_name, 'gable/') || startsWith(github.base_ref, 'gable/')
+    if: inputs.upstream_sha != '' || startsWith(github.ref_name, 'gable/') || startsWith(github.base_ref, 'gable/')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ inputs.upstream_sha && 'opengrep/opengrep' || github.repository }}
+          ref: ${{ inputs.upstream_sha && format('refs/tags/{0}', inputs.upstream_release) || '' }}
           fetch-depth: 0
+          persist-credentials: false
+
+      # A pristine upstream base has no fork files or notice generator.
+      # Verify it has exactly zero changes relative to the published tag.
+      - name: Check that the new base is the unmodified release
+        if: inputs.upstream_sha != ''
+        env:
+          TESTED_SHA: ${{ inputs.upstream_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          git diff --exit-code "$TESTED_SHA" --
+
+      - name: Test base branch creation
+        if: inputs.upstream_sha == ''
+        run: python3 -B -m unittest discover -s gable -p test_create_base.py
 
       - name: Check every modified file carries its notice
+        if: inputs.upstream_sha == ''
         run: |
           branch="${GITHUB_BASE_REF:-$GITHUB_REF_NAME}"
           base="${branch#gable/}"
@@ -64,7 +90,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ inputs.upstream_sha && 'opengrep/opengrep' || github.repository }}
+          ref: ${{ inputs.upstream_sha }}
+          persist-credentials: false
           submodules: recursive
+
+      - name: Get the fork's Alpine build helper for the unmodified upstream tree
+        if: inputs.upstream_sha != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .gable-tools
+          sparse-checkout: gable
+          persist-credentials: false
 
       - name: Stamp the release version
         if: env.RELEASE_TAG != ''
@@ -74,6 +111,7 @@ jobs:
         run: ./scripts/opam-cache-fingerprint.sh
 
       - name: Restore the OPAM switch
+        if: inputs.upstream_sha == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: gable-${{ runner.os }}-${{ runner.arch }}-opam-${{ env.OCAML_VERSION }}-lwt${{ env.LWT_VERSION }}-${{ hashFiles('.ci-cache/opam-fingerprint.txt') }}
@@ -82,8 +120,10 @@ jobs:
           path: _opam
 
       - name: Build and test inside Alpine
+        env:
+          TOOLS: ${{ inputs.upstream_sha && '.gable-tools' || '.' }}
         run: |
-          python3 gable/alpine_build.py --lwt "$LWT_VERSION" > gable-build-inside-alpine.sh
+          python3 "$TOOLS/gable/alpine_build.py" --lwt "$LWT_VERSION" > gable-build-inside-alpine.sh
           chmod +x gable-build-inside-alpine.sh
           init=true
           [ -d _opam ] && init=false
@@ -150,6 +190,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ inputs.upstream_sha && 'opengrep/opengrep' || github.repository }}
+          ref: ${{ inputs.upstream_sha }}
+          persist-credentials: false
           submodules: recursive
 
       - name: Stamp the release version
@@ -160,6 +203,7 @@ jobs:
         run: ./scripts/opam-cache-fingerprint.sh
 
       - name: Restore the OPAM root
+        if: inputs.upstream_sha == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: gable-${{ runner.os }}-${{ runner.arch }}-opam-${{ env.OCAML_VERSION }}-lwt${{ env.LWT_VERSION }}-${{ hashFiles('.ci-cache/opam-fingerprint.txt') }}
