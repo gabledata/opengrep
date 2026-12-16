@@ -1,3 +1,8 @@
+(* Gable modification notice. This file was changed by Gable.ai:
+     2026-11-19  Preserve JavaScript destructuring defaults in the generic AST
+     2026-11-24  Document the v1 default encoding and test defaults per form
+     2026-12-08  Leave symbolic values out of the v1 AST export
+   See GABLE-MODIFICATIONS.md. End of Gable modification notice. *)
 (* Yoann Padioleau
  *
  * Copyright (C) 2021, 2022 r2c
@@ -139,7 +144,7 @@ and map_id_info x =
    id_svalue = v3;
    id_flags = _not_available_in_v1;
   } ->
-      let v3 = map_of_ref (map_of_option map_svalue) v3 in
+      let v3 = map_of_ref (fun sv -> Option.bind sv map_svalue) v3 in
       let v_id_type = map_of_ref (map_of_option map_type_) v_id_type in
       let v_id_resolved =
         map_of_ref (map_of_option map_resolved_name) v_id_resolved
@@ -445,17 +450,18 @@ and map_const_type = function
   | Cstr -> `Cstr
   | Cany -> `Cany
 
+(* A symbolic value is the expression bound to the name. The v1 schema cannot
+ * share an expression, so exporting one would copy it into every reference to
+ * the binding: the export keeps only literal and constant values. *)
 and map_svalue = function
   | Lit v1 ->
       let v1 = map_literal v1 in
-      `Lit v1
+      Some (`Lit v1)
   | Cst v1 ->
       let v1 = map_const_type v1 in
-      `Cst v1
-  | Sym v1 ->
-      let v1 = map_expr v1 in
-      `Sym v1
-  | NotCst -> `NotCst
+      Some (`Cst v1)
+  | Sym _ -> None
+  | NotCst -> Some `NotCst
 
 and map_container_operator = function
   | Array -> `Array
@@ -1020,9 +1026,24 @@ and map_pattern = function
   | PatWhen (v1, v2) ->
       let v1 = map_pattern v1 and v2 = map_expr v2 in
       `PatWhen (v1, v2)
+  | PatDefault (pattern, tok, default) ->
+      map_default_pattern tok pattern default
   | OtherPat (v1, v2) ->
       let v1 = map_todo_kind v1 and v2 = map_of_list map_any v2 in
       `OtherPat (v1, v2)
+
+(* The v1 schema has no default pattern: a pattern with a default, which binds
+   the default when the input is undefined, is exported as
+   [OtherPat ("ExprToPattern", [E (LetPattern (pattern, default))])], with a
+   type annotation kept outermost. *)
+and map_default_pattern (tok : tok) (pattern : pattern) (default : expr) =
+  match pattern with
+  | PatTyped (pattern, typ) ->
+      `PatTyped (map_default_pattern tok pattern default, map_type_ typ)
+  | _ ->
+      `OtherPat
+        ( ("ExprToPattern", map_tok tok),
+          [ `E (`LetPattern (map_pattern pattern, map_expr default)) ] )
 
 and map_definition (v1, v2) =
   let v1 = map_entity v1 and v2 = map_definition_kind v2 in
@@ -1164,11 +1185,13 @@ and map_parameter = function
       let v0 = map_tok v0 in
       let v1 = map_parameter_classic v1 in
       `ParamHashSplat (v0, v1)
-  | ParamPattern (v1, _) ->
-      (* The v1 synthetic parameter_classic is not part of the v1 spec;
-       * drop it. *)
-      let v1 = map_pattern v1 in
-      `ParamPattern v1
+  | ParamPattern (pattern, { pdefault; _ }) ->
+      let pattern =
+        match pdefault with
+        | None -> map_pattern pattern
+        | Some default -> map_default_pattern fk pattern default
+      in
+      `ParamPattern pattern
   | ParamEllipsis v1 -> raise (SemgrepConstruct v1)
   | ParamReceiver v1 ->
       let v1 = map_parameter_classic v1 in

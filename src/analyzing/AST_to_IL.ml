@@ -1,3 +1,9 @@
+(* Gable modification notice. This file was changed by Gable.ai:
+     2026-11-19  Preserve JavaScript destructuring defaults in the generic AST
+     2026-11-24  Evaluate destructuring targets before defaults; bind catch defaults
+     2026-12-01  Keep computed keys in JavaScript object patterns
+     2026-12-01  Write a destructuring default's target through its evaluated receiver
+   See GABLE-MODIFICATIONS.md. End of Gable modification notice. *)
 (* Yoann Padioleau
  *
  * Copyright (C) 2020 Semgrep Inc, 2025 Opengrep.
@@ -384,7 +390,9 @@ let rec is_destructuring_pattern (p : G.pattern) : bool =
   (* `let x @ p = f()`: [pattern] binds both the alias and the inner
    * pattern's variables, whatever shape [p] has — even a plain
    * `let a @ b` binds two variables, which [lval_of_ent] cannot do. *)
-  | G.PatAs _ -> true
+  | G.PatAs _
+  | G.PatDefault _ ->
+      true
   | _ -> false
 
 (* The operator that tests a case against the scrutinee. A Ruby or
@@ -446,7 +454,8 @@ let rec pattern_binds (pat : G.pattern) : bool =
   | G.DisjPat (p1, p2) ->
       pattern_binds p1 || pattern_binds p2
   | G.PatTyped (p, _)
-  | G.PatWhen (p, _) ->
+  | G.PatWhen (p, _)
+  | G.PatDefault (p, _, _) ->
       pattern_binds p
   | G.OtherPat (_, anys) ->
       List.exists
@@ -572,7 +581,7 @@ and name env : G.name -> lval = function
 (* TODO: PatDisj, but it's abused in a lot of places so it's not clear.
  * Normally, assuming that both patterns have the same identifiers, one
  * could just recurse on one of them and ignore the other. *)
-and pattern env pat : stmts * lval * stmts =
+and pattern (env : env) (pat : G.pattern) : stmts * lval * stmts =
   match pat with
   | G.PatWildcard tok
   | G.OtherPat (("PatternHole", tok), []) ->
@@ -752,6 +761,22 @@ and pattern env pat : stmts * lval * stmts =
           fixed_ss @ rest_ss @ unbindable_ss
       in
       ([], tmp_lval, ss)
+  | G.PatDefault (binding, tok, default) ->
+      (* JavaScript evaluates an assignment target before it reads the
+       * element or property and before the default, so the target's
+       * statements, including those that fix its receiver and index, are
+       * the pre-statements of the whole pattern. *)
+      let selected = fresh_lval env tok in
+      let eorig = Related (G.P pat) in
+      let fallback =
+        assign_default_if_undefined env ~eorig tok selected default
+      in
+      let target_ss, target, bind_ss = pattern env binding in
+      let fixed_ss, target = fix_target env tok target in
+      let bind =
+        mk_s (Instr (mk_i (Assign (target, mk_e (Fetch selected) eorig)) eorig))
+      in
+      (target_ss @ fixed_ss, selected, fallback :: bind :: bind_ss)
   | G.PatTyped (pat1, ty) ->
       let pre_ss, _ = type_ env ty in
       let inner_pre_ss, lval, post_ss = pattern env pat1 in
@@ -886,6 +911,9 @@ and pattern env pat : stmts * lval * stmts =
       (pre_ss, tmp, [])
     in
     match e.G.e with
+    | G.Assign (binding, tok, default)
+      when env.pattern_binds_lvals && Lang.is_js env.lang ->
+        pattern env (G.PatDefault (H.expr_to_pattern binding, tok, default))
     | (G.N _ | G.DotAccess _ | G.ArrayAccess _ | G.DeRef _)
       when env.pattern_binds_lvals -> (
         try
@@ -903,20 +931,33 @@ and pattern env pat : stmts * lval * stmts =
 
 (* Lower one map-pair element of a [PatList]/[PatConstructor] destructure.
  * Unwraps the [OtherPat("MapPair*", …)] tag if present and emits
- * [binding = tmp.key]. If the key form is opaque (no literal name we
- * can turn into a [Dot] offset) or the element is not a [PatKeyVal]
- * after unwrapping, emit a [fixme_stmt] so the gap is visible in the IL
- * rather than silently dropping the binding. *)
-and map_pair_assign_stmts env tmp (pat : G.pattern) : stmt list =
+ * [binding = tmp.key]. A key given by an expression, such as the computed
+ * key of JS `{ [key]: value }`, is evaluated once into a fresh variable
+ * before the value is read, which then reads [tmp[key]]. If the key form
+ * is otherwise opaque (no literal name we can turn into a [Dot] offset) or
+ * the element is not a [PatKeyVal] after unwrapping, emit a [fixme_stmt]
+ * so the gap is visible in the IL rather than silently dropping the
+ * binding. *)
+and map_pair_assign_stmts (env : env) (tmp : name) (pat : G.pattern) : stmt list
+    =
   match H.unwrap_map_pair_pattern pat with
   | G.PatKeyVal (key_pat, val_pat) -> (
-      match key_offset_of_pattern key_pat with
-      | Some offset_i ->
-          let eorig = Related (G.P pat) in
-          let lval_i = { base = Var tmp; rev_offset = [ offset_i ] } in
-          let exp = mk_e (Fetch lval_i) eorig in
-          pattern_assign_statements env exp ~eorig val_pat
-      | None -> fixme_stmt ToDo (G.P pat))
+      let eorig = Related (G.P pat) in
+      let bind (key_ss : stmts) (offset_i : offset) : stmt list =
+        let lval_i = { base = Var tmp; rev_offset = [ offset_i ] } in
+        let exp = mk_e (Fetch lval_i) eorig in
+        key_ss @ pattern_assign_statements env exp ~eorig val_pat
+      in
+      match (key_offset_of_pattern key_pat, key_pat) with
+      | Some offset_i, _ -> bind [] offset_i
+      | None, G.OtherPat (("ExprToPattern", tok), [ G.E key ]) ->
+          let key_ss, key_exp =
+            expr { env with pattern_binds_lvals = false } key
+          in
+          let tmp_ss, _, key_lval = aux_var ~force:true env tok key_exp in
+          let key_exp = mk_e (Fetch key_lval) (related_exp key) in
+          bind (key_ss @ tmp_ss) { o = Index key_exp; oorig = NoOrig }
+      | None, _ -> fixme_stmt ToDo (G.P pat))
   | _ -> fixme_stmt ToDo (G.P pat)
 
 and _catch_exn env exn : stmts * lval * stmts =
@@ -971,6 +1012,62 @@ and pattern_assign_statements env ?(eorig = NoOrig) exp pat : stmt list =
   with
   | Fixme (kind, any_generic) ->
       fixme_stmt kind any_generic
+
+(* Reads the receiver of a member target, and its index unless that is a
+ * literal, into fresh variables, and returns those statements with the
+ * target rewritten over the fresh variables. An assignment to the result
+ * then writes to the object and index the target had when it was evaluated,
+ * even if code run in between, such as a destructuring default, rebinds a
+ * variable the receiver or index was read from. A plain variable target is
+ * returned unchanged, and so is the receiver `this` or `super`, which
+ * cannot be rebound. *)
+and fix_target (env : env) (tok : Tok.t) (target : lval) : stmts * lval =
+  match target.rev_offset with
+  | [] -> ([], target)
+  | offset :: receiver_offsets ->
+      let receiver_ss, receiver =
+        match (target.base, receiver_offsets) with
+        | VarSpecial _, [] -> ([], target.base)
+        | base, _ ->
+            let receiver =
+              mk_e (Fetch { base; rev_offset = receiver_offsets }) NoOrig
+            in
+            let ss, var, _ = aux_var ~force:true env tok receiver in
+            (ss, Var var)
+      in
+      let index_ss, offset =
+        match offset.o with
+        | Dot _
+        | Slice _
+        | Index { e = Literal _; _ } ->
+            ([], offset)
+        | Index index ->
+            let ss, _, index_lval = aux_var ~force:true env tok index in
+            let index = mk_e (Fetch index_lval) index.eorig in
+            (ss, { offset with o = Index index })
+      in
+      (receiver_ss @ index_ss, { base = receiver; rev_offset = [ offset ] })
+
+(* The selected value is already evaluated; only undefined evaluates the default. *)
+and assign_default_if_undefined (env : env) ~(eorig : orig) (tok : Tok.t)
+    (selected : lval) (default : G.expr) : stmt =
+  let ss_default, default_exp =
+    expr { env with pattern_binds_lvals = false } default
+  in
+  let condition =
+    mk_e
+      (Operator
+         ( (G.PhysEq, tok),
+           [
+             Unnamed (mk_e (Fetch selected) eorig);
+             Unnamed (mk_e (Literal (G.Undefined tok)) NoOrig);
+           ] ))
+      NoOrig
+  in
+  let fallback =
+    ss_default @ [ mk_s (Instr (mk_i (Assign (selected, default_exp)) eorig)) ]
+  in
+  mk_s (If (tok, condition, fallback, []))
 
 (* Lower `pat = e`: evaluate [e], then bind the pattern's variables. The
  * single lowering behind both [G.LetPattern] and the destructuring
@@ -1137,7 +1234,7 @@ and pm_lower_type scrutinee name =
     (Operator ((G.Is, op_tok), [ Unnamed scrutinee; Unnamed ty_lit ]))
     NoOrig
 
-and pattern_match_cond env (scrutinee : IL.exp) (pat : G.pattern) :
+and pattern_match_cond (env : env) (scrutinee : IL.exp) (pat : G.pattern) :
     stmts * IL.exp =
   let op_tok = Tok.unsafe_fake_tok "patmatch" in
   let true_at tok =
@@ -1155,7 +1252,9 @@ and pattern_match_cond env (scrutinee : IL.exp) (pat : G.pattern) :
   | G.PatId (id, id_info) when IdFlags.is_path_pattern !(id_info.G.id_flags) ->
       value_test (G.N (G.Id (id, id_info)) |> G.e)
   | G.PatId ((_, tok), _) -> ([], true_at tok)
-  | G.PatAs (inner, _) -> pattern_match_cond env scrutinee inner
+  | G.PatAs (inner, _)
+  | G.PatDefault (inner, _, _) ->
+      pattern_match_cond env scrutinee inner
   (* A subpattern `a: p` of a C# positional pattern (`(a: FOO, ...)`): `p` is
    * tested at the element's position. *)
   | G.OtherPat (("Subpattern", _), [ G.I _; G.P inner ]) ->
@@ -1319,8 +1418,27 @@ and try_catch_else_finally env ~try_st ~catches ~opt_else ~opt_finally : stmts =
 (*****************************************************************************)
 (* Assign *)
 (*****************************************************************************)
-and assign env ~g_expr lhs tok rhs_exp : stmts * exp =
+and assign (env : env) ~(g_expr : G.expr) (lhs : G.expr) (tok : Tok.t)
+    (rhs_exp : exp) : stmts * exp =
+  let target_ss, assign_value = assignment_target env ~g_expr lhs tok in
+  let assign_ss, assigned = assign_value rhs_exp in
+  (target_ss @ assign_ss, assigned)
+
+(* Evaluates the assignment target [lhs] and returns the statements of that
+ * evaluation together with a function that assigns a value to the evaluated
+ * target. A caller that must evaluate the target before the value emits the
+ * first component before the value's statements. With [fix_receiver], the
+ * statements also fix the receiver and index of a member target (see
+ * [fix_target]), for a value whose evaluation may rebind them. *)
+and assignment_target ?(fix_receiver = false) (env : env) ~(g_expr : G.expr)
+    (lhs : G.expr) (tok : Tok.t) : stmts * (exp -> stmts * exp) =
   let eorig = SameAs g_expr in
+  let assign_to_fixme (kind : fixme_kind) (any_generic : G.any) (orig : orig)
+      (rhs_exp : exp) : stmts * exp =
+    let fixme_lval = fresh_lval env ~str:"_FIXME" tok in
+    let instr = mk_s (Instr (mk_i (Assign (fixme_lval, rhs_exp)) eorig)) in
+    ([ instr ], fixme_exp kind any_generic orig)
+  in
   match lhs.G.e with
   | G.N _
   | G.DotAccess _
@@ -1329,14 +1447,17 @@ and assign env ~g_expr lhs tok rhs_exp : stmts * exp =
   | G.DeRef _ -> (
       try
         let ss_lv, lval = lval env lhs in
-        let instr = mk_s (Instr (mk_i (Assign (lval, rhs_exp)) eorig)) in
-        (ss_lv @ [instr], mk_e (Fetch lval) (SameAs lhs))
+        let fixed_ss, lval =
+          if fix_receiver then fix_target env tok lval else ([], lval)
+        in
+        ( ss_lv @ fixed_ss,
+          fun (rhs_exp : exp) ->
+            let instr = mk_s (Instr (mk_i (Assign (lval, rhs_exp)) eorig)) in
+            ([ instr ], mk_e (Fetch lval) (SameAs lhs)) )
       with
       | Fixme (kind, any_generic) ->
           (* lval translation failed, we use a fresh lval instead *)
-          let fixme_lval = fresh_lval env ~str:"_FIXME" tok in
-          let instr = mk_s (Instr (mk_i (Assign (fixme_lval, rhs_exp)) eorig)) in
-          ([instr], fixme_exp kind any_generic (related_exp g_expr)))
+          ([], assign_to_fixme kind any_generic (related_exp g_expr)))
   | G.Container ((G.Tuple | G.List | G.Array), _) -> (
       (* Body destructure [a, b, ...rest] = RHS shares its lowering
        * with parameter destructure: convert the LHS into a [PatList] and
@@ -1345,25 +1466,29 @@ and assign env ~g_expr lhs tok rhs_exp : stmts * exp =
       try
         let pat = H.expr_to_pattern lhs in
         let pre_ss, tmp_lval, post_ss = pattern (assign_pattern_env env) pat in
-        let assign_stmt =
-          mk_s (Instr (mk_i (Assign (tmp_lval, rhs_exp)) eorig))
-        in
-        ( pre_ss @ [ assign_stmt ] @ post_ss,
-          mk_e (Fetch tmp_lval) (related_exp lhs) )
+        ( pre_ss,
+          fun (rhs_exp : exp) ->
+            let assign_stmt =
+              mk_s (Instr (mk_i (Assign (tmp_lval, rhs_exp)) eorig))
+            in
+            (assign_stmt :: post_ss, mk_e (Fetch tmp_lval) (related_exp lhs)) )
       with
       | Fixme (kind, any_generic) ->
-          let fixme_lval = fresh_lval env ~str:"_FIXME" tok in
-          let instr =
-            mk_s (Instr (mk_i (Assign (fixme_lval, rhs_exp)) eorig))
-          in
-          ([ instr ], fixme_exp kind any_generic (related_exp lhs)))
+          ([], assign_to_fixme kind any_generic (related_exp lhs)))
   | G.Record (tok1, fields, tok2) ->
-      assign_to_record env (tok1, fields, tok2) rhs_exp (related_exp lhs)
+      ( [],
+        fun (rhs_exp : exp) ->
+          assign_to_record env (tok1, fields, tok2) rhs_exp (related_exp lhs) )
   | _ ->
-      let instr = mk_s (Instr (fixme_instr ToDo (G.E g_expr) (related_exp g_expr))) in
-      ([instr], fixme_exp ToDo (G.E g_expr) (related_exp lhs))
+      ( [],
+        fun (_ : exp) ->
+          let instr =
+            mk_s (Instr (fixme_instr ToDo (G.E g_expr) (related_exp g_expr)))
+          in
+          ([ instr ], fixme_exp ToDo (G.E g_expr) (related_exp lhs)) )
 
-and assign_to_record env (tok1, fields, tok2) rhs_exp lhs_orig : stmts * exp =
+and assign_to_record (env : env) ((tok1, fields, tok2) : G.field list G.bracket)
+    (rhs_exp : exp) (lhs_orig : orig) : stmts * exp =
   (* Assignments of the form
    *
    *     {x1: p1, ..., xN: pN} = RHS
@@ -1395,7 +1520,8 @@ and assign_to_record env (tok1, fields, tok2) rhs_exp lhs_orig : stmts * exp =
         Some (var_of_id_info id ii)
     | _ -> None
   in
-  let rec do_fields acc_rev_offsets fs =
+  let rec do_fields (acc_rev_offsets : offset list) (fs : G.field list) :
+      stmts * field_or_entry list =
     let sibling_keys = List.filter_map field_key_name fs in
     let results =
       List.map (fun x -> do_field acc_rev_offsets sibling_keys x) fs
@@ -1403,8 +1529,46 @@ and assign_to_record env (tok1, fields, tok2) rhs_exp lhs_orig : stmts * exp =
     let ss = List.concat_map fst results in
     let fields = List.map snd results in
     (ss, fields)
-  and do_field acc_rev_offsets sibling_keys f =
+  and do_default_field (acc_rev_offsets : offset list) (fldi : name)
+      (tok : Tok.t) (binding : G.expr) (default : G.expr) (eorig : orig) :
+      stmts * field_or_entry =
+    let offset = { o = Dot fldi; oorig = NoOrig } in
+    let field =
+      mk_e
+        (Fetch { base = Var tmp; rev_offset = offset :: acc_rev_offsets })
+        (related_tok tok)
+    in
+    (* JavaScript evaluates the target before it reads the property. *)
+    let target_ss, assign_value =
+      assignment_target ~fix_receiver:true env ~g_expr:binding binding tok
+    in
+    let selected = fresh_lval env tok in
+    let read = mk_s (Instr (mk_i (Assign (selected, field)) eorig)) in
+    let fallback =
+      assign_default_if_undefined env ~eorig tok selected default
+    in
+    let bind_ss, bound = assign_value (mk_e (Fetch selected) eorig) in
+    (target_ss @ (read :: fallback :: bind_ss), Field (fldi, bound))
+  and do_field (acc_rev_offsets : offset list) (sibling_keys : name list)
+      (f : G.field) : stmts * field_or_entry =
     match f with
+    | G.F
+        {
+          s =
+            G.DefStmt
+              ( { name = EN (G.Id (id, ii)); _ },
+                G.FieldDefColon
+                  {
+                    vinit =
+                      Some
+                        ({ e = G.Assign (binding, tok, default); _ } as value);
+                    _;
+                  } );
+          _;
+        }
+      when Lang.is_js env.lang ->
+        do_default_field acc_rev_offsets (var_of_id_info id ii) tok binding
+          default (related_exp value)
     | G.F
         {
           s =
@@ -1446,29 +1610,12 @@ and assign_to_record env (tok1, fields, tok2) rhs_exp lhs_orig : stmts * exp =
         {
           s =
             G.ExprStmt
-              ({ e = G.LetPattern (G.PatId (id, ii), _default); _ }, _);
+              (({ e = G.LetPattern (G.PatId (id, ii), default); _ } as value), _);
           _;
         } ->
-        (* JS/TS object-shorthand destructure with a default value:
-         * `{ fld = default }`. The binding name and the field name are the
-         * same identifier `fld`; lower as [fld := tmp. ... .fld], exactly
-         * like the no-default `{ fld }` case above. The default is a fallback
-         * taken only when the field is absent, so for taint (a may-analysis)
-         * the field-present value dominates; ignoring it here matches the
-         * lowering of the renamed form `{ fld: v = default }`. *)
-        let tok = snd id in
-        let fldi = var_of_id_info id ii in
-        let offset = { o = Dot fldi; oorig = NoOrig } in
-        let vari_lval = lval_of_id_info id ii in
-        let ei =
-          mk_e
-            (Fetch { base = Var tmp; rev_offset = offset :: acc_rev_offsets })
-            (related_tok tok)
-        in
-        let instr =
-          mk_s (Instr (mk_i (Assign (vari_lval, ei)) (related_tok tok)))
-        in
-        ([ instr ], Field (fldi, mk_e (Fetch vari_lval) (related_tok tok)))
+        let binding = G.N (G.Id (id, ii)) |> G.e in
+        do_default_field acc_rev_offsets (var_of_id_info id ii) (snd id) binding
+          default (related_exp value)
     | G.F
         {
           s =

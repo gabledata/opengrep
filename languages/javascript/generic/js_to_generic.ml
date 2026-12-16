@@ -1,3 +1,8 @@
+(* Gable modification notice. This file was changed by Gable.ai:
+     2026-11-19  Preserve JavaScript destructuring defaults in the generic AST
+     2026-11-24  Document the v1 default encoding and test defaults per form
+     2026-12-01  Keep computed keys in JavaScript object patterns
+   See GABLE-MODIFICATIONS.md. End of Gable modification notice. *)
 (* Yoann Padioleau
  *
  * Copyright (C) 2019 Semgrep Inc.
@@ -438,7 +443,7 @@ and stmt x =
 
 and catch_block = function
   | BoundCatch (t, v1, v2) ->
-      let v1 = H.expr_to_pattern (expr v1) and v2 = stmt v2 in
+      let v1 = pattern v1 and v2 = stmt v2 in
       (t, G.CatchPattern v1, v2)
   | UnboundCatch (t, v1) ->
       let v1 =
@@ -475,9 +480,7 @@ and for_header = function
         (* TODO: v_init is not always _NONE! when we use multivardef!!! *)
         | Left ({ name = id; attrs = _TODO }, { v_init = _NONE; _ }) ->
             G.PatId (id, G.empty_id_info ())
-        | Right e ->
-            let e = expr e in
-            H.expr_to_pattern e
+        | Right e -> pattern e
       in
       G.ForEach (pattern, t, v2)
   | ForOf (v1, t, v2) ->
@@ -487,9 +490,7 @@ and for_header = function
         (* TODO: v_init is not always _NONE! when we use multivardef!!! *)
         | Left ({ name = id; attrs = _TODO }, { v_init = _NONE; _ }) ->
             G.PatId (id, G.empty_id_info ())
-        | Right e ->
-            let e = expr e in
-            H.expr_to_pattern e
+        | Right e -> pattern e
       in
       let e =
         G.Call (G.IdSpecial (G.ForOf, t) |> G.e, fb [ G.Arg v2 ]) |> G.e
@@ -658,9 +659,49 @@ and parameter_binding = function
       | Some tok -> G.ParamRest (tok, pclassic))
   | ParamEllipsis x -> G.ParamEllipsis x
 
-and pattern x =
-  let x = expr x in
-  H.expr_to_pattern x
+and pattern (x : a_pattern) : G.pattern =
+  match x with
+  | Obj (left, properties, right) ->
+      let entries = List.filter_map pattern_property properties in
+      let record_field ((key, binding) : (G.ident, G.expr) Either.t * G.pattern)
+          : (G.dotted_ident * G.pattern) option =
+        match key with
+        | Left id -> Some ([ id ], binding)
+        | Right _ -> None
+      in
+      let fields = List.filter_map record_field entries in
+      if Int.equal (List.compare_lengths fields entries) 0 then
+        G.PatRecord (left, fields, right)
+      else
+        (* A record label cannot hold a computed key ({ [key]: value }), so
+         * the object becomes a map pattern of key-value pairs, as in Dart:
+         * a name is a string key and a computed key wraps its expression. *)
+        let map_pair ((key, binding) : (G.ident, G.expr) Either.t * G.pattern) :
+            G.pattern =
+          let key =
+            match key with
+            | Left id -> G.PatLiteral (G.String (fb id))
+            | Right e -> G.OtherPat (("ExprToPattern", G.fake ""), [ G.E e ])
+          in
+          G.PatKeyVal (key, binding)
+        in
+        H.map_pattern (left, List_.map map_pair entries, right)
+  | Arr elements -> G.PatList (bracket (list pattern) elements)
+  | Assign (binding, equals, default) ->
+      G.PatDefault (pattern binding, info equals, expr default)
+  | x -> H.expr_to_pattern (expr x)
+
+and pattern_property (x : property) :
+    ((G.ident, G.expr) Either.t * G.pattern) option =
+  match x with
+  | Field { fld_name; fld_body = Some binding; _ }
+  | FieldColon { fld_name; fld_body = Some binding; _ } ->
+      Some (property_name fld_name, pattern binding)
+  | FieldPatDefault ((Id id as binding), equals, default) ->
+      Some
+        ( Left (name id),
+          G.PatDefault (pattern binding, info equals, expr default) )
+  | _ -> None
 
 and parameter x =
   match x with
